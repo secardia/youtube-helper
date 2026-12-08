@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         YouTube helper
 // @namespace    https://github.com/secardia/youtube-helper
-// @version      0.6.0
+// @version      0.6.1
 // @description  Hides Shorts; speed control remembered per channel; auto like after 30 s; Watch Later cleanup at 90% watched; button copying a yt-dlp command.
 // @author       Aurélien Secardin
 // @license      MIT
 // @homepageURL  https://github.com/secardia/youtube-helper
 // @supportURL   https://github.com/secardia/youtube-helper/issues
-// @icon         https://www.youtube.com/favicon.ico
+// @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3QgeD0iMiIgeT0iMiIgd2lkdGg9IjYwIiBoZWlnaHQ9IjYwIiByeD0iMTQiIGZpbGw9IiNFMjRCNEEiLz48cGF0aCBkPSJNMTQgMjJsMTIgMTAtMTIgMTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI2IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNMzEgNDRoMTkiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI2IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4=
 // @match        https://www.youtube.com/*
 // @run-at       document-start
 // @grant        GM_getValue

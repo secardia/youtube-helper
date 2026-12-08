@@ -5,7 +5,7 @@ const path = require("node:path");
 
 const file = path.join(__dirname, "youtube-helper.user.js");
 const source = fs.readFileSync(file, "utf8");
-const { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, downloadCommand, createRemovalQueue, originalLanguage, isEnglish } = require(file);
+const { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, downloadCommand, createRemovalQueue, originalLanguage, isEnglish, shortcutAction, frameRate } = require(file);
 
 const RAW_URL =
   "https://raw.githubusercontent.com/secardia/youtube-helper/main/youtube-helper.user.js";
@@ -333,4 +333,38 @@ test("English subtitles are added to the download command only on request", () =
         "--postprocessor-args 'EmbedSubtitle:-disposition:s:0 default' ",
     ),
   );
+});
+
+test("shortcut keys map to frame and speed steps, m included", () => {
+  assert.equal(shortcutAction({ key: "," }), "frame-back");
+  assert.equal(shortcutAction({ key: ";" }), "frame-forward");
+  assert.equal(shortcutAction({ key: "h" }), "speed-down");
+  assert.equal(shortcutAction({ key: "m" }), "speed-up");
+  assert.equal(shortcutAction({ key: "M" }), "speed-up");
+  assert.equal(shortcutAction({ key: "." }), null);
+  assert.equal(shortcutAction({ key: "k" }), null);
+});
+
+test("shortcuts are ignored with a modifier or while typing", () => {
+  assert.equal(shortcutAction({ key: "m", ctrlKey: true }), null);
+  assert.equal(shortcutAction({ key: "m", metaKey: true }), null);
+  assert.equal(shortcutAction({ key: "m", altKey: true }), null);
+  assert.equal(shortcutAction({ key: "m", editable: true }), null);
+});
+
+test("frame rate comes from the video format of the playing height", () => {
+  const response = {
+    streamingData: {
+      adaptiveFormats: [
+        { mimeType: "video/mp4; codecs=\"avc1\"", height: 1080, fps: 60 },
+        { mimeType: "video/mp4; codecs=\"avc1\"", height: 360, fps: 30 },
+        { mimeType: "audio/mp4; codecs=\"mp4a\"" },
+      ],
+    },
+  };
+  assert.equal(frameRate(response, 1080), 60);
+  assert.equal(frameRate(response, 360), 30);
+  assert.equal(frameRate(response, 720), null);
+  assert.equal(frameRate(response, 0), null);
+  assert.equal(frameRate(null, 1080), null);
 });

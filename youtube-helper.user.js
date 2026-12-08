@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube helper
 // @namespace    https://github.com/secardia/youtube-helper
-// @version      0.6.2
-// @description  Hides Shorts and the Most relevant shelf of Subscriptions; speed control remembered per channel; auto like after 30 s; Watch Later cleanup at 90% watched; button copying a yt-dlp command.
+// @version      0.7.0
+// @description  Hides Shorts and the Most relevant shelf of Subscriptions; speed control remembered per channel; frame and speed shortcuts; auto like after 30 s; Watch Later cleanup at 90% watched; button copying a yt-dlp command.
 // @author       Aurélien Secardin
 // @license      MIT
 // @homepageURL  https://github.com/secardia/youtube-helper
@@ -166,6 +166,19 @@ function originalLanguage(playerResponse) {
   return spoken.length === 1 ? spoken[0] : null;
 }
 
+const SHORTCUTS = { ",": "frame-back", ";": "frame-forward", h: "speed-down", m: "speed-up" };
+
+function shortcutAction({ key, ctrlKey, metaKey, altKey, editable }) {
+  if (ctrlKey || metaKey || altKey || editable) return null;
+  return SHORTCUTS[(key || "").toLowerCase()] || null;
+}
+
+function frameRate(playerResponse, height) {
+  const formats = (playerResponse && playerResponse.streamingData && playerResponse.streamingData.adaptiveFormats) || [];
+  const format = formats.find((f) => f.mimeType && f.mimeType.startsWith("video/") && f.height === height && f.fps);
+  return format ? format.fps : null;
+}
+
 function isEnglish(language) {
   return typeof language === "string" && /^en(-|$)/i.test(language);
 }
@@ -310,6 +323,7 @@ function ensureSpeedBar(player, getChannelId) {
       rememberSpeed(gmStore, channelId, speed);
       showSpeed(bar, speed);
     };
+    bar.choose = choose;
     const makeButton = (text, onClick) => {
       const button = document.createElement("button");
       button.textContent = text;
@@ -417,6 +431,49 @@ function setUpHideYoutubeSpeed(video) {
   menu.dataset.ythHidesSpeed = "1";
   new MutationObserver(() => hideSpeedMenuEntry(menu)).observe(menu, { childList: true, subtree: true });
   hideSpeedMenuEntry(menu);
+}
+
+function isEditable(target) {
+  return target instanceof Element && (target.isContentEditable || target.matches("input, textarea, select"));
+}
+
+function stepFrame(video, direction) {
+  const element = video.player.querySelector("video");
+  const fps = frameRate(video.player.getPlayerResponse(), element.videoHeight);
+  if (!fps) throw new Error(`frame rate unknown for height ${element.videoHeight}`);
+  element.pause();
+  element.currentTime = Math.max(0, element.currentTime + direction / fps);
+}
+
+function stepSpeedByKey(video, direction) {
+  const bar = video.player.querySelector(`#${BAR_ID}`);
+  if (!bar) throw new Error("speed control not found");
+  const speed = stepSpeed(video.player.querySelector("video").playbackRate, direction);
+  bar.choose(speed);
+  toast(`${speed}x`);
+}
+
+function onShortcut(event) {
+  if (!isVideoPage(location.pathname)) return;
+  const action = shortcutAction({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, editable: isEditable(event.target) });
+  if (!action) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  try {
+    const video = currentVideo();
+    if (!video) throw new Error("player not ready");
+    if (action === "frame-back") stepFrame(video, -1);
+    if (action === "frame-forward") stepFrame(video, 1);
+    if (action === "speed-down") stepSpeedByKey(video, -1);
+    if (action === "speed-up") stepSpeedByKey(video, 1);
+  } catch (error) {
+    console.error("[youtube-helper]", error);
+    toast("Shortcut failed", { error: true });
+  }
+}
+
+function installShortcuts() {
+  window.addEventListener("keydown", onShortcut, true);
 }
 
 const COPY_BUTTON_ID = "yth-copy-command";
@@ -746,9 +803,10 @@ function installNavigationHandler() {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, downloadCommand, createRemovalQueue, originalLanguage, isEnglish };
+  module.exports = { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, downloadCommand, createRemovalQueue, originalLanguage, isEnglish, shortcutAction, frameRate };
 } else {
   installShortsStylesheet();
   installSubscriptionsStylesheet();
   installNavigationHandler();
+  installShortcuts();
 }

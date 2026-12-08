@@ -190,6 +190,14 @@ function downloadCommand(videoId, { englishSubs = false } = {}) {
 
 // Page layer.
 
+function addStyle(id, css) {
+  if (document.getElementById(id)) return;
+  const style = document.createElement("style");
+  style.id = id;
+  style.textContent = css;
+  document.documentElement.appendChild(style);
+}
+
 const TOAST_ID = "yth-toast";
 let toastTimer = null;
 
@@ -283,12 +291,7 @@ function ensureSpeedBar(player, getChannelId) {
   if (!controls) throw new Error("player right controls not found");
   let bar = player.querySelector(`#${BAR_ID}`);
   if (!bar) {
-    if (!document.getElementById(`${BAR_ID}-css`)) {
-      const style = document.createElement("style");
-      style.id = `${BAR_ID}-css`;
-      style.textContent = BAR_CSS;
-      document.head.appendChild(style);
-    }
+    addStyle(`${BAR_ID}-css`, BAR_CSS);
     bar = document.createElement("div");
     bar.id = BAR_ID;
     const choose = (speed) => {
@@ -645,12 +648,7 @@ const trashObserved = new WeakSet();
 
 async function setUpWatchLaterPage(token) {
   if (!isWatchLaterPage(location.pathname, location.search)) return;
-  if (!document.getElementById("yth-trash-css")) {
-    const style = document.createElement("style");
-    style.id = "yth-trash-css";
-    style.textContent = TRASH_CSS;
-    document.head.appendChild(style);
-  }
+  addStyle("yth-trash-css", TRASH_CSS);
   const list = await pollUntil(
     () => document.querySelector("ytd-browse ytd-playlist-video-list-renderer"),
     token,
@@ -687,9 +685,7 @@ ytd-mini-guide-entry-renderer:has(a[href^="/shorts/"]) {
 `;
 
 function installShortsStylesheet() {
-  const style = document.createElement("style");
-  style.textContent = SHORTS_CSS;
-  document.documentElement.appendChild(style);
+  addStyle("yth-shorts-css", SHORTS_CSS);
 }
 
 let navigation = 0;

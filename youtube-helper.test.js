@@ -5,6 +5,7 @@ const path = require("node:path");
 
 const file = path.join(__dirname, "youtube-helper.user.js");
 const source = fs.readFileSync(file, "utf8");
+const { isVideoPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed } = require(file);
 
 const RAW_URL =
   "https://raw.githubusercontent.com/secardia/youtube-helper/main/youtube-helper.user.js";
@@ -43,4 +44,70 @@ test("header grants cover the privileged APIs the code uses", () => {
   for (const api of used) {
     assert.ok(grants.includes(api), `${api} used but not granted`);
   }
+});
+
+test("a watch page is a video page, a Short's page is not", () => {
+  assert.equal(isVideoPage("/watch"), true);
+  assert.equal(isVideoPage("/shorts/abcdefghijk"), false);
+  assert.equal(isVideoPage("/"), false);
+  assert.equal(isVideoPage("/feed/subscriptions"), false);
+});
+
+const CHANNEL = "UCabcdefghijklmnopqrstuv";
+const OTHER = "UC0123456789_-ABCDEFGHIJ";
+
+function memoryStore() {
+  const map = new Map();
+  return { get: (k) => map.get(k), set: (k, v) => map.set(k, v), map };
+}
+
+test("speed list", () => {
+  assert.deepEqual(SPEEDS, [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 5, 16]);
+});
+
+test("stepSpeed moves to the neighbouring speed and stops at both ends", () => {
+  assert.equal(stepSpeed(1, 1), 1.25);
+  assert.equal(stepSpeed(1, -1), 0.75);
+  assert.equal(stepSpeed(2, 1), 2.5);
+  assert.equal(stepSpeed(5, 1), 16);
+  assert.equal(stepSpeed(16, 1), 16);
+  assert.equal(stepSpeed(0.1, -1), 0.1);
+  assert.equal(stepSpeed(0.25, -1), 0.1);
+  assert.equal(stepSpeed(1.1, 1), 1.25);
+  assert.equal(stepSpeed(1.1, -1), 1);
+  assert.equal(stepSpeed(20, 1), 16);
+  assert.equal(stepSpeed(20, -1), 16);
+  assert.equal(stepSpeed(0.05, -1), 0.1);
+  assert.equal(stepSpeed(0.05, 1), 0.1);
+});
+
+test("isSpeedMenuLabel matches only the playback speed entry", () => {
+  assert.equal(isSpeedMenuLabel("Playback speed"), true);
+  assert.equal(isSpeedMenuLabel(" Vitesse de lecture "), true);
+  assert.equal(isSpeedMenuLabel("Quality"), false);
+  assert.equal(isSpeedMenuLabel("Subtitles/CC"), false);
+});
+
+test("a channel starts at x1 until a speed is remembered", () => {
+  const store = memoryStore();
+  assert.equal(speedForChannel(store, CHANNEL), 1);
+  rememberSpeed(store, CHANNEL, 1.5);
+  assert.equal(speedForChannel(store, CHANNEL), 1.5);
+  assert.equal(speedForChannel(store, OTHER), 1);
+});
+
+test("speeds are keyed by channel id and validated", () => {
+  const store = memoryStore();
+  rememberSpeed(store, CHANNEL, 2);
+  assert.equal(store.map.size, 1);
+  const [[key, value]] = [...store.map];
+  const fresh = memoryStore();
+  fresh.set(key, value);
+  assert.equal(speedForChannel(fresh, CHANNEL), 2);
+  assert.equal(speedForChannel(fresh, OTHER), 1);
+  assert.throws(() => rememberSpeed(store, "Some Channel Name", 2));
+  assert.throws(() => rememberSpeed(store, CHANNEL, 4));
+  rememberSpeed(store, CHANNEL, 16);
+  assert.equal(speedForChannel(store, CHANNEL), 16);
+  assert.throws(() => speedForChannel(store, undefined));
 });

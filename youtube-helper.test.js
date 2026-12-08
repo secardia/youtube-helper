@@ -5,7 +5,7 @@ const path = require("node:path");
 
 const file = path.join(__dirname, "youtube-helper.user.js");
 const source = fs.readFileSync(file, "utf8");
-const { isVideoPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter } = require(file);
+const { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, createRemovalQueue } = require(file);
 
 const RAW_URL =
   "https://raw.githubusercontent.com/secardia/youtube-helper/main/youtube-helper.user.js";
@@ -60,6 +60,14 @@ function memoryStore() {
   const map = new Map();
   return { get: (k) => map.get(k), set: (k, v) => map.set(k, v), map };
 }
+
+test("isWatchLaterPage is the Watch Later playlist only", () => {
+  assert.equal(isWatchLaterPage("/playlist", "?list=WL"), true);
+  assert.equal(isWatchLaterPage("/playlist/", "?list=WL&foo=1"), true);
+  assert.equal(isWatchLaterPage("/playlist", "?list=PL123"), false);
+  assert.equal(isWatchLaterPage("/playlist", ""), false);
+  assert.equal(isWatchLaterPage("/watch", "?list=WL"), false);
+});
 
 test("speed list", () => {
   assert.deepEqual(SPEEDS, [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 5, 16]);
@@ -150,4 +158,81 @@ test("played counter restarts for a new video", () => {
   let reached = 0;
   for (let t = 1.5; t <= 35; t += 0.5) if (counter.tick(t, true)) reached++;
   assert.equal(reached, 1);
+});
+
+test("a video counts as watched from 90% of its duration", () => {
+  assert.equal(watchedEnough(90, 100), true);
+  assert.equal(watchedEnough(27, 30), true);
+  assert.equal(watchedEnough(100, 100), true);
+  assert.equal(watchedEnough(89.9, 100), false);
+  assert.equal(watchedEnough(0, 100), false);
+});
+
+test("an unknown or zero duration is never watched", () => {
+  for (const duration of [0, NaN, Infinity, undefined, -5]) {
+    assert.equal(watchedEnough(10, duration), false, String(duration));
+  }
+});
+
+function conflict() {
+  return Object.assign(new Error("409"), { status: 409 });
+}
+
+test("removal queue keeps one call in flight and batches the removals made meanwhile", async () => {
+  const calls = [];
+  let release;
+  const queue = createRemovalQueue({
+    send: (ids) => {
+      calls.push(ids);
+      return calls.length === 1 ? new Promise((resolve) => (release = resolve)) : Promise.resolve();
+    },
+    sleep: () => Promise.resolve(),
+  });
+  const done = [queue.remove("a")];
+  done.push(queue.remove("b"), queue.remove("c"), queue.remove("b"));
+  assert.deepEqual(calls, [["a"]]);
+  release();
+  await Promise.all(done);
+  assert.deepEqual(calls, [["a"], ["b", "c"]]);
+});
+
+test("removal queue retries a 409 with a backoff, then succeeds", async () => {
+  const sleeps = [];
+  let attempts = 0;
+  const queue = createRemovalQueue({
+    send: async () => {
+      if (++attempts < 3) throw conflict();
+    },
+    sleep: async (ms) => sleeps.push(ms),
+  });
+  await queue.remove("a");
+  assert.equal(attempts, 3);
+  assert.deepEqual(sleeps, [300, 600]);
+});
+
+test("removal queue rejects every caller of a batch after the last retry, and keeps working", async () => {
+  let fail = true;
+  const queue = createRemovalQueue({
+    send: async () => {
+      if (fail) throw conflict();
+    },
+    sleep: async () => {},
+  });
+  const results = await Promise.allSettled([queue.remove("a"), queue.remove("b")]);
+  assert.deepEqual(results.map((r) => r.status), ["rejected", "rejected"]);
+  fail = false;
+  await queue.remove("c");
+});
+
+test("removal queue does not retry errors other than 409", async () => {
+  let attempts = 0;
+  const queue = createRemovalQueue({
+    send: async () => {
+      attempts++;
+      throw new Error("boom");
+    },
+    sleep: async () => {},
+  });
+  await assert.rejects(queue.remove("a"), /boom/);
+  assert.equal(attempts, 1);
 });

@@ -2,7 +2,7 @@
 // @name         YouTube helper
 // @namespace    https://github.com/secardia/youtube-helper
 // @version      0.5.2
-// @description  Hides Shorts everywhere; speed control remembered per channel; auto like after 30 s.
+// @description  Hides Shorts everywhere; speed control remembered per channel; auto like after 30 s; removal from Watch Later at 90%.
 // @match        https://www.youtube.com/*
 // @run-at       document-start
 // @grant        GM_getValue
@@ -61,6 +61,46 @@ function isSpeedMenuLabel(text) {
   return SPEED_MENU_LABELS.test(text.trim());
 }
 
+function createRemovalQueue({ send, sleep, retryDelays = [300, 600] }) {
+  let pending = [];
+  let running = false;
+
+  async function sendWithRetry(ids) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await send(ids);
+      } catch (error) {
+        if (error.status !== 409 || attempt >= retryDelays.length) throw error;
+        await sleep(retryDelays[attempt]);
+      }
+    }
+  }
+
+  async function drain() {
+    running = true;
+    while (pending.length) {
+      const batch = pending;
+      pending = [];
+      try {
+        await sendWithRetry([...new Set(batch.map((entry) => entry.id))]);
+        for (const entry of batch) entry.resolve();
+      } catch (error) {
+        for (const entry of batch) entry.reject(error);
+      }
+    }
+    running = false;
+  }
+
+  return {
+    remove(id) {
+      return new Promise((resolve, reject) => {
+        pending.push({ id, resolve, reject });
+        if (!running) drain();
+      });
+    },
+  };
+}
+
 const LIKE_AFTER_SECONDS = 30;
 const MAX_PLAYED_STEP = 3;
 
@@ -84,6 +124,13 @@ function createPlayedCounter(threshold) {
       reported = false;
     },
   };
+}
+
+const WATCHED_RATIO_PERCENT = 90;
+
+function watchedEnough(currentTime, duration) {
+  if (!Number.isFinite(duration) || duration <= 0) return false;
+  return currentTime * 100 >= duration * WATCHED_RATIO_PERCENT;
 }
 
 // Page layer.
@@ -344,6 +391,161 @@ function setUpAutoLike(video) {
   });
 }
 
+const watchLaterListening = new WeakSet();
+let watchLaterVideoId = null;
+let watchLaterDone = false;
+
+async function sapisidAuthorization(origin) {
+  const match = document.cookie.match(/(?:^|;\s*)SAPISID=([^;]+)/);
+  if (!match) throw new Error("not signed in: SAPISID cookie missing");
+  const timestamp = Math.floor(Date.now() / 1000);
+  const data = new TextEncoder().encode(`${timestamp} ${match[1]} ${origin}`);
+  const digest = await crypto.subtle.digest("SHA-1", data);
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `SAPISIDHASH ${timestamp}_${hex}`;
+}
+
+async function sendWatchLaterRemoval(videoIds) {
+  const ytcfg = unsafeWindow.ytcfg;
+  const key = ytcfg && ytcfg.get("INNERTUBE_API_KEY");
+  const context = ytcfg && ytcfg.get("INNERTUBE_CONTEXT");
+  if (!key || !context) throw new Error("ytcfg not available");
+  const sessionIndex = ytcfg.get("SESSION_INDEX");
+  if (sessionIndex === undefined || sessionIndex === null) throw new Error("SESSION_INDEX not available");
+  const pageId = ytcfg.get("DELEGATED_SESSION_ID");
+  const origin = location.origin;
+  const response = await fetch(`${origin}/youtubei/v1/browse/edit_playlist?key=${encodeURIComponent(key)}`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: await sapisidAuthorization(origin),
+      "X-Origin": origin,
+      "X-Goog-AuthUser": String(sessionIndex),
+      ...(pageId ? { "X-Goog-PageId": String(pageId) } : {}),
+      "X-Youtube-Client-Name": String(ytcfg.get("INNERTUBE_CONTEXT_CLIENT_NAME")),
+      "X-Youtube-Client-Version": String(ytcfg.get("INNERTUBE_CONTEXT_CLIENT_VERSION")),
+    },
+    body: JSON.stringify({
+      context,
+      playlistId: "WL",
+      actions: videoIds.map((removedVideoId) => ({ action: "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", removedVideoId })),
+    }),
+  });
+  if (!response.ok) {
+    throw Object.assign(new Error(`edit_playlist answered ${response.status}`), { status: response.status });
+  }
+  const body = await response.json();
+  if (body.status !== "STATUS_SUCCEEDED") throw new Error(`edit_playlist status: ${body.status}`);
+}
+
+const watchLaterQueue = createRemovalQueue({
+  send: sendWatchLaterRemoval,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+});
+
+async function runWatchLaterRemoval(videoId) {
+  try {
+    await watchLaterQueue.remove(videoId);
+    toast("Removed from Watch Later");
+  } catch (error) {
+    console.error("[youtube-helper]", error);
+    toast("Watch Later removal failed", { error: true });
+  }
+}
+
+function setUpWatchLater(video) {
+  watchLaterVideoId = video.id;
+  const element = video.player.querySelector("video");
+  if (!element) throw new Error("video element not found");
+  if (watchLaterListening.has(element)) return;
+  watchLaterListening.add(element);
+  element.addEventListener("timeupdate", () => {
+    if (!watchLaterVideoId || watchLaterDone || video.player.classList.contains("ad-showing")) return;
+    if (!watchedEnough(element.currentTime, element.duration)) return;
+    watchLaterDone = true;
+    runWatchLaterRemoval(watchLaterVideoId);
+  });
+}
+
+const TRASH_PATH = "M19 3h-4V2a1 1 0 00-1-1h-4a1 1 0 00-1 1v1H5a2 2 0 00-2 2h18a2 2 0 00-2-2ZM6 19V7H4v12a4 4 0 004 4h8a4 4 0 004-4V7h-2v12a2 2 0 01-2 2H8a2 2 0 01-2-2Zm4-11a1 1 0 00-1 1v8a1 1 0 102 0V9a1 1 0 00-1-1Zm4 0a1 1 0 00-1 1v8a1 1 0 002 0V9a1 1 0 00-1-1Z";
+const TRASH_CSS = `
+*:has(> .yth-trash) { display: flex !important; flex-direction: row !important; align-items: flex-start; justify-content: flex-end; }
+.yth-trash { background: none; border: 0; cursor: pointer; width: 40px; height: 40px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--yt-spec-text-primary, #fff); flex: none; }
+.yth-trash:hover { background: var(--yt-spec-mouse-over-background, rgba(255,255,255,0.1)); }
+.yth-trash svg { width: 24px; height: 24px; fill: currentColor; pointer-events: none; }
+`;
+
+function rowVideoId(row) {
+  const link = row.querySelector('a[href*="/watch?v="]');
+  const id = link && new URL(link.href, location.origin).searchParams.get("v");
+  if (!id) throw new Error("video id not found in row");
+  return id;
+}
+
+async function removeRow(row) {
+  if (row.style.display === "none") return;
+  try {
+    const id = rowVideoId(row);
+    row.style.display = "none";
+    await watchLaterQueue.remove(id);
+    row.remove();
+    toast("Removed from Watch Later");
+  } catch (error) {
+    console.error("[youtube-helper]", error);
+    row.style.display = "";
+    toast("Watch Later removal failed", { error: true });
+  }
+}
+
+function makeTrashButton(row) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", TRASH_PATH);
+  svg.appendChild(path);
+  const button = document.createElement("button");
+  button.className = "yth-trash";
+  button.appendChild(svg);
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    removeRow(row);
+  });
+  return button;
+}
+
+function addTrashButtons(list) {
+  for (const row of list.querySelectorAll("ytd-playlist-video-renderer")) {
+    if (row.querySelector(".yth-trash")) continue;
+    const menu = row.querySelector("ytd-menu-renderer");
+    if (menu) menu.parentNode.insertBefore(makeTrashButton(row), menu);
+  }
+}
+
+const trashObserved = new WeakSet();
+
+async function setUpWatchLaterPage(token) {
+  if (!isWatchLaterPage(location.pathname, location.search)) return;
+  if (!document.getElementById("yth-trash-css")) {
+    const style = document.createElement("style");
+    style.id = "yth-trash-css";
+    style.textContent = TRASH_CSS;
+    document.head.appendChild(style);
+  }
+  const list = await pollUntil(
+    () => document.querySelector("ytd-browse ytd-playlist-video-list-renderer"),
+    token,
+    (t) => t === navigation,
+    "watch later list not found",
+  );
+  if (!list) return;
+  addTrashButtons(list);
+  if (trashObserved.has(list)) return;
+  trashObserved.add(list);
+  new MutationObserver(() => addTrashButtons(list)).observe(list, { childList: true, subtree: true });
+}
+
 const SHORTS_CSS = `
 ytd-rich-shelf-renderer[is-shorts],
 ytd-reel-shelf-renderer,
@@ -380,10 +582,12 @@ async function onNavigate() {
   chosenSpeed = null;
   likeVideoId = null;
   likeCounter.reset();
+  watchLaterVideoId = null;
+  watchLaterDone = false;
   if (!isVideoPage(location.pathname)) return;
   const video = await waitForVideo(token, (t) => t === navigation);
   if (!video) return;
-  for (const setUp of [setUpAutoLike, setUpSpeedBar, setUpHideYoutubeSpeed]) {
+  for (const setUp of [setUpAutoLike, setUpSpeedBar, setUpHideYoutubeSpeed, setUpWatchLater]) {
     try {
       setUp(video);
     } catch (error) {
@@ -395,11 +599,12 @@ async function onNavigate() {
 function installNavigationHandler() {
   document.addEventListener("yt-navigate-finish", () => {
     onNavigate().catch((error) => console.error("[youtube-helper]", error));
+    setUpWatchLaterPage(navigation).catch((error) => console.error("[youtube-helper]", error));
   });
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { isVideoPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter };
+  module.exports = { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, createRemovalQueue };
 } else {
   installShortsStylesheet();
   installNavigationHandler();

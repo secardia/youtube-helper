@@ -308,6 +308,10 @@ function ensureSpeedBar(player, getChannelId) {
     const makeButton = (text, onClick) => {
       const button = document.createElement("button");
       button.textContent = text;
+      button.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        player.focus();
+      });
       button.addEventListener("click", onClick);
       return button;
     };
@@ -628,6 +632,7 @@ function makeTrashButton(row) {
   const button = document.createElement("button");
   button.className = "yth-trash";
   button.appendChild(svg);
+  button.addEventListener("mousedown", (event) => event.preventDefault());
   button.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();

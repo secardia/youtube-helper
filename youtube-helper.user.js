@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube helper
 // @namespace    https://github.com/secardia/youtube-helper
-// @version      0.6.1
-// @description  Hides Shorts; speed control remembered per channel; auto like after 30 s; Watch Later cleanup at 90% watched; button copying a yt-dlp command.
+// @version      0.6.2
+// @description  Hides Shorts and the Most relevant shelf of Subscriptions; speed control remembered per channel; auto like after 30 s; Watch Later cleanup at 90% watched; button copying a yt-dlp command.
 // @author       Aurélien Secardin
 // @license      MIT
 // @homepageURL  https://github.com/secardia/youtube-helper
@@ -698,6 +698,17 @@ function installShortsStylesheet() {
   addStyle("yth-shorts-css", SHORTS_CSS);
 }
 
+// The Subscriptions page opens on a "Most relevant" shelf picked by YouTube; the feed below it is newest first.
+const SUBSCRIPTIONS_CSS = `
+ytd-rich-section-renderer[page-subtype="subscriptions"]:has(ytd-rich-shelf-renderer) {
+  display: none !important;
+}
+`;
+
+function installSubscriptionsStylesheet() {
+  addStyle("yth-subscriptions-css", SUBSCRIPTIONS_CSS);
+}
+
 let navigation = 0;
 
 async function onNavigate() {
@@ -738,5 +749,6 @@ if (typeof module !== "undefined") {
   module.exports = { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, downloadCommand, createRemovalQueue, originalLanguage, isEnglish };
 } else {
   installShortsStylesheet();
+  installSubscriptionsStylesheet();
   installNavigationHandler();
 }

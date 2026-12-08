@@ -2,7 +2,7 @@
 // @name         YouTube helper
 // @namespace    https://github.com/secardia/youtube-helper
 // @version      0.5.2
-// @description  Hides Shorts everywhere; speed control remembered per channel.
+// @description  Hides Shorts everywhere; speed control remembered per channel; auto like after 30 s.
 // @match        https://www.youtube.com/*
 // @run-at       document-start
 // @grant        GM_getValue
@@ -61,7 +61,59 @@ function isSpeedMenuLabel(text) {
   return SPEED_MENU_LABELS.test(text.trim());
 }
 
+const LIKE_AFTER_SECONDS = 30;
+const MAX_PLAYED_STEP = 3;
+
+function createPlayedCounter(threshold) {
+  let previous = null;
+  let played = 0;
+  let reported = false;
+  return {
+    tick(currentTime, playing) {
+      const delta = previous === null ? 0 : currentTime - previous;
+      previous = currentTime;
+      if (!playing || delta <= 0 || delta > MAX_PLAYED_STEP) return false;
+      played += delta;
+      if (played < threshold || reported) return false;
+      reported = true;
+      return true;
+    },
+    reset() {
+      previous = null;
+      played = 0;
+      reported = false;
+    },
+  };
+}
+
 // Page layer.
+
+const TOAST_ID = "yth-toast";
+let toastTimer = null;
+
+function toast(text, { error = false } = {}) {
+  let el = document.getElementById(TOAST_ID);
+  if (!el) {
+    el = document.createElement("div");
+    el.id = TOAST_ID;
+    el.style.cssText =
+      "position:fixed;bottom:24px;right:24px;z-index:2147483647;opacity:0;transform:translateY(8px);" +
+      "padding:10px 18px;border-radius:8px;color:#fff;font:14px sans-serif;pointer-events:none;";
+    document.documentElement.appendChild(el);
+    el.getBoundingClientRect();
+  }
+  el.textContent = text;
+  el.style.background = error ? "#c62828" : "rgba(33,33,33,0.97)";
+  el.style.transition = "opacity 0.17s ease-out,transform 0.17s ease-out";
+  el.style.opacity = "1";
+  el.style.transform = "translateY(0)";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.style.transition = "opacity 0.15s ease-in,transform 0.15s ease-in";
+    el.style.opacity = "0";
+    el.style.transform = "translateY(8px)";
+  }, 2000);
+}
 
 const gmStore = {
   get: (key) => GM_getValue(key),
@@ -139,7 +191,10 @@ function ensureSpeedBar(player, getChannelId) {
     bar.id = BAR_ID;
     const choose = (speed) => {
       const channelId = getChannelId();
-      if (!channelId) return;
+      if (!channelId) {
+        toast("Speed not saved: channel unknown", { error: true });
+        return;
+      }
       chosenSpeed = speed;
       player.querySelector("video").playbackRate = speed;
       rememberSpeed(gmStore, channelId, speed);
@@ -250,6 +305,45 @@ function setUpHideYoutubeSpeed(video) {
   hideSpeedMenuEntry(menu);
 }
 
+const LIKE_SELECTOR = "like-button-view-model button, #segmented-like-button button";
+const DISLIKE_SELECTOR = "dislike-button-view-model button, #segmented-dislike-button button";
+const likeCounter = createPlayedCounter(LIKE_AFTER_SECONDS);
+const listening = new WeakSet();
+let likeVideoId = null;
+
+function likeCurrentVideo(videoId) {
+  const page = document.querySelector("ytd-watch-flexy");
+  const like = page && page.querySelector(LIKE_SELECTOR);
+  const dislike = page && page.querySelector(DISLIKE_SELECTOR);
+  if (!like || !dislike) {
+    toast("Like failed: button not found", { error: true });
+    return;
+  }
+  if (like.getAttribute("aria-pressed") === "true" || dislike.getAttribute("aria-pressed") === "true") {
+    return;
+  }
+  like.click();
+  setTimeout(() => {
+    if (likeVideoId !== videoId) return;
+    if (like.getAttribute("aria-pressed") === "true") toast("Video liked");
+    else toast("Like failed: click had no effect", { error: true });
+  }, 1000);
+}
+
+function setUpAutoLike(video) {
+  likeVideoId = video.id;
+  const element = video.player.querySelector("video");
+  if (!element) throw new Error("video element not found");
+  if (listening.has(element)) return;
+  listening.add(element);
+  element.addEventListener("timeupdate", () => {
+    if (!likeVideoId || video.player.classList.contains("ad-showing")) return;
+    if (likeCounter.tick(element.currentTime, !element.paused)) {
+      likeCurrentVideo(likeVideoId);
+    }
+  });
+}
+
 const SHORTS_CSS = `
 ytd-rich-shelf-renderer[is-shorts],
 ytd-reel-shelf-renderer,
@@ -284,10 +378,12 @@ async function onNavigate() {
   const token = ++navigation;
   currentChannelId = null;
   chosenSpeed = null;
+  likeVideoId = null;
+  likeCounter.reset();
   if (!isVideoPage(location.pathname)) return;
   const video = await waitForVideo(token, (t) => t === navigation);
   if (!video) return;
-  for (const setUp of [setUpSpeedBar, setUpHideYoutubeSpeed]) {
+  for (const setUp of [setUpAutoLike, setUpSpeedBar, setUpHideYoutubeSpeed]) {
     try {
       setUp(video);
     } catch (error) {
@@ -303,7 +399,7 @@ function installNavigationHandler() {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { isVideoPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed };
+  module.exports = { isVideoPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter };
 } else {
   installShortsStylesheet();
   installNavigationHandler();

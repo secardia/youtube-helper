@@ -5,7 +5,7 @@ const path = require("node:path");
 
 const file = path.join(__dirname, "youtube-helper.user.js");
 const source = fs.readFileSync(file, "utf8");
-const { isVideoPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed } = require(file);
+const { isVideoPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter } = require(file);
 
 const RAW_URL =
   "https://raw.githubusercontent.com/secardia/youtube-helper/main/youtube-helper.user.js";
@@ -110,4 +110,44 @@ test("speeds are keyed by channel id and validated", () => {
   rememberSpeed(store, CHANNEL, 16);
   assert.equal(speedForChannel(store, CHANNEL), 16);
   assert.throws(() => speedForChannel(store, undefined));
+});
+
+test("played counter reports 30 s of actual playback once", () => {
+  const counter = createPlayedCounter(30);
+  let reached = 0;
+  for (let t = 0; t <= 40; t += 0.5) if (counter.tick(t, true)) reached++;
+  assert.equal(reached, 1);
+});
+
+test("played counter ignores pauses", () => {
+  const counter = createPlayedCounter(30);
+  for (let t = 0; t <= 20; t += 0.5) assert.equal(counter.tick(t, true), false);
+  for (let i = 0; i < 100; i++) assert.equal(counter.tick(20, false), false);
+  for (let t = 20; t < 29; t += 0.5) assert.equal(counter.tick(t, true), false);
+  assert.equal(counter.tick(30.5, true), true);
+});
+
+test("played counter ignores seeks forward and back", () => {
+  const counter = createPlayedCounter(30);
+  for (let t = 0; t <= 10; t += 0.5) counter.tick(t, true);
+  assert.equal(counter.tick(500, true), false);
+  assert.equal(counter.tick(500.5, true), false);
+  for (let t = 501; t <= 515; t += 0.5) assert.equal(counter.tick(t, true), false);
+  assert.equal(counter.tick(519, true), false);
+  assert.equal(counter.tick(5, true), false);
+  assert.equal(counter.tick(5.5, true), false);
+  let reached = false;
+  for (let t = 519.5; t <= 525; t += 0.5) reached = counter.tick(t, true) || reached;
+  assert.equal(reached, true);
+});
+
+test("played counter restarts for a new video", () => {
+  const counter = createPlayedCounter(30);
+  for (let t = 0; t <= 29; t += 0.5) counter.tick(t, true);
+  counter.reset();
+  assert.equal(counter.tick(0, true), false);
+  assert.equal(counter.tick(1, true), false);
+  let reached = 0;
+  for (let t = 1.5; t <= 35; t += 0.5) if (counter.tick(t, true)) reached++;
+  assert.equal(reached, 1);
 });

@@ -5,7 +5,7 @@ const path = require("node:path");
 
 const file = path.join(__dirname, "youtube-helper.user.js");
 const source = fs.readFileSync(file, "utf8");
-const { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, createRemovalQueue } = require(file);
+const { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, downloadCommand, createRemovalQueue, originalLanguage, isEnglish } = require(file);
 
 const RAW_URL =
   "https://raw.githubusercontent.com/secardia/youtube-helper/main/youtube-helper.user.js";
@@ -174,6 +174,24 @@ test("an unknown or zero duration is never watched", () => {
   }
 });
 
+test("the download command carries every option, built from the id alone", () => {
+  assert.equal(
+    downloadCommand("dQw4w9WgXcQ"),
+    "yt-dlp -f 'bv*[height<=1080]+ba[ext=m4a]/b[height<=1080]' -S 'res,vcodec:h264' --merge-output-format mp4 " +
+      "-P ~/Downloads -o '%(title)s [%(id)s].%(ext)s' --no-mtime --embed-metadata --embed-chapters " +
+      "--retries infinite --fragment-retries infinite --extractor-retries infinite " +
+      "--retry-sleep http:exp=1:30 --retry-sleep fragment:exp=1:30 --retry-sleep extractor:exp=1:30 " +
+      "--continue --no-playlist 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'",
+  );
+});
+
+test("an invalid video id is rejected", () => {
+  for (const id of ["", "short", "dQw4w9WgXcQx", "dQw4w9WgXc!", "dQw4w9WgXc'", "a b c d e f g", null, undefined]) {
+    assert.throws(() => downloadCommand(id), /invalid video id/, String(id));
+  }
+  assert.doesNotThrow(() => downloadCommand("-_-_-_-_-_-"));
+});
+
 function conflict() {
   return Object.assign(new Error("409"), { status: 409 });
 }
@@ -235,4 +253,84 @@ test("removal queue does not retry errors other than 409", async () => {
   });
   await assert.rejects(queue.remove("a"), /boom/);
   assert.equal(attempts, 1);
+});
+
+function xtags(acont, lang) {
+  const field = (key, value) => `\n${String.fromCharCode(key.length + value.length + 4)}\n${String.fromCharCode(key.length)}${key}\x12${String.fromCharCode(value.length)}${value}`;
+  return Buffer.from(field("acont", acont) + field("lang", lang), "latin1").toString("base64url");
+}
+
+function response({ formats = [], captions = [] }) {
+  return {
+    streamingData: { adaptiveFormats: formats },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: captions } },
+  };
+}
+
+test("an English video without dubs takes its language from its single auto transcript", () => {
+  const rick = response({
+    formats: [{ itag: 140 }],
+    captions: [
+      { languageCode: "en" },
+      { languageCode: "en", kind: "asr" },
+      { languageCode: "de-DE" },
+    ],
+  });
+  assert.equal(originalLanguage(rick), "en");
+  assert.equal(isEnglish(originalLanguage(rick)), true);
+});
+
+test("a French video with an auto-dubbed English track is not English", () => {
+  const french = response({
+    formats: [
+      { audioTrack: { id: "en-US.10", isAutoDubbed: true }, xtags: xtags("dubbed-auto", "en-US") },
+      { audioTrack: { id: "fr-FR.4" }, xtags: xtags("original", "fr-FR") },
+    ],
+    captions: [
+      { languageCode: "en", kind: "asr" },
+      { languageCode: "fr", kind: "asr" },
+    ],
+  });
+  assert.equal(originalLanguage(french), "fr-FR");
+  assert.equal(isEnglish(originalLanguage(french)), false);
+});
+
+test("the original audio track decides, even for an English video that has a dub", () => {
+  const english = response({
+    formats: [
+      { audioTrack: { id: "fr-FR.10" }, xtags: xtags("dubbed-auto", "fr-FR") },
+      { audioTrack: { id: "en-US.4" }, xtags: xtags("original", "en-US") },
+    ],
+  });
+  assert.equal(originalLanguage(english), "en-US");
+  assert.equal(isEnglish("en-US"), true);
+});
+
+test("missing or ambiguous data is never taken for English", () => {
+  assert.equal(originalLanguage(null), null);
+  assert.equal(originalLanguage({}), null);
+  assert.equal(originalLanguage(response({})), null);
+  const dubsOnly = response({
+    formats: [{ audioTrack: { id: "en-US.10" }, xtags: xtags("dubbed-auto", "en-US") }],
+    captions: [{ languageCode: "en", kind: "asr" }],
+  });
+  assert.equal(originalLanguage(dubsOnly), null);
+  const twoSpoken = response({ captions: [{ languageCode: "en", kind: "asr" }, { languageCode: "fr", kind: "asr" }] });
+  assert.equal(originalLanguage(twoSpoken), null);
+  assert.equal(originalLanguage(response({ formats: [{ xtags: "!!!" }] })), null);
+  for (const language of [null, undefined, "", "fr-FR", "eng", "fr-en"]) assert.equal(isEnglish(language), false);
+});
+
+test("English subtitles are added to the download command only on request", () => {
+  const base = downloadCommand("dQw4w9WgXcQ");
+  assert.equal(downloadCommand("dQw4w9WgXcQ", { englishSubs: false }), base);
+  assert.equal(
+    downloadCommand("dQw4w9WgXcQ", { englishSubs: true }),
+    base.replace(
+      "--continue --no-playlist ",
+      "--continue --no-playlist --write-subs --write-auto-subs --sub-langs en --embed-subs " +
+        "--compat-options no-keep-subs " +
+        "--postprocessor-args 'EmbedSubtitle:-disposition:s:0 default' ",
+    ),
+  );
 });

@@ -2,7 +2,7 @@
 // @name         YouTube helper
 // @namespace    https://github.com/secardia/youtube-helper
 // @version      0.5.2
-// @description  Hides Shorts everywhere; speed control remembered per channel; auto like after 30 s; removal from Watch Later at 90%.
+// @description  Hides Shorts everywhere; speed control remembered per channel; auto like after 30 s; removal from Watch Later at 90%; yt-dlp command button.
 // @match        https://www.youtube.com/*
 // @run-at       document-start
 // @grant        GM_getValue
@@ -131,6 +131,61 @@ const WATCHED_RATIO_PERCENT = 90;
 function watchedEnough(currentTime, duration) {
   if (!Number.isFinite(duration) || duration <= 0) return false;
   return currentTime * 100 >= duration * WATCHED_RATIO_PERCENT;
+}
+
+function xtagValue(xtags, key) {
+  let decoded;
+  try {
+    decoded = atob(xtags.replace(/-/g, "+").replace(/_/g, "/"));
+  } catch {
+    return null;
+  }
+  const match = decoded.match(new RegExp(`${key}\\x12[\\s\\S]([A-Za-z0-9-]+)`));
+  return match ? match[1] : null;
+}
+
+function originalLanguage(playerResponse) {
+  const formats = (playerResponse && playerResponse.streamingData && playerResponse.streamingData.adaptiveFormats) || [];
+  const dubbed = formats.some((format) => format.audioTrack);
+  for (const format of formats) {
+    if (format.xtags && xtagValue(format.xtags, "acont") === "original") {
+      const language = xtagValue(format.xtags, "lang");
+      if (language) return language;
+    }
+  }
+  if (dubbed) return null;
+  const tracks =
+    (playerResponse && playerResponse.captions && playerResponse.captions.playerCaptionsTracklistRenderer &&
+      playerResponse.captions.playerCaptionsTracklistRenderer.captionTracks) || [];
+  const spoken = [...new Set(tracks.filter((track) => track.kind === "asr").map((track) => track.languageCode))];
+  return spoken.length === 1 ? spoken[0] : null;
+}
+
+function isEnglish(language) {
+  return typeof language === "string" && /^en(-|$)/i.test(language);
+}
+
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+
+function downloadCommand(videoId, { englishSubs = false } = {}) {
+  if (typeof videoId !== "string" || !VIDEO_ID.test(videoId)) {
+    throw new Error(`invalid video id: ${videoId}`);
+  }
+  return (
+    "yt-dlp " +
+    "-f 'bv*[height<=1080]+ba[ext=m4a]/b[height<=1080]' " +
+    "-S 'res,vcodec:h264' " +
+    "--merge-output-format mp4 " +
+    "-P ~/Downloads " +
+    "-o '%(title)s [%(id)s].%(ext)s' " +
+    "--no-mtime --embed-metadata --embed-chapters " +
+    "--retries infinite --fragment-retries infinite --extractor-retries infinite " +
+    "--retry-sleep http:exp=1:30 --retry-sleep fragment:exp=1:30 --retry-sleep extractor:exp=1:30 " +
+    "--continue --no-playlist " +
+    (englishSubs ? "--write-subs --write-auto-subs --sub-langs en --embed-subs --compat-options no-keep-subs " +
+        "--postprocessor-args 'EmbedSubtitle:-disposition:s:0 default' " : "") +
+    `'https://www.youtube.com/watch?v=${videoId}'`
+  );
 }
 
 // Page layer.
@@ -350,6 +405,69 @@ function setUpHideYoutubeSpeed(video) {
   menu.dataset.ythHidesSpeed = "1";
   new MutationObserver(() => hideSpeedMenuEntry(menu)).observe(menu, { childList: true, subtree: true });
   hideSpeedMenuEntry(menu);
+}
+
+const COPY_BUTTON_ID = "yth-copy-command";
+const ACTIONS_SELECTOR = "#top-level-buttons-computed";
+
+async function copyDownloadCommand() {
+  try {
+    const id = new URLSearchParams(location.search).get("v");
+    const video = currentVideo();
+    if (!video || video.id !== id) throw new Error("player not ready for this video");
+    const response = video.player.getPlayerResponse();
+    if (!response) throw new Error("player response missing");
+    const englishSubs = isEnglish(originalLanguage(response));
+    await navigator.clipboard.writeText(downloadCommand(id, { englishSubs }));
+    toast("Commande copiée");
+  } catch (error) {
+    console.error("[youtube-helper]", error);
+    toast("Copy failed", { error: true });
+  }
+}
+
+function findActionsRow() {
+  const page = document.querySelector("ytd-watch-flexy");
+  return page && page.querySelector(ACTIONS_SELECTOR);
+}
+
+function waitForActionsRow(token, isCurrent) {
+  return pollUntil(findActionsRow, token, isCurrent, "video actions row not found");
+}
+
+const COPY_ICON_PATH =
+  "M4 4h16a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2Zm0 2v12h16V6H4Z" +
+  "M6.3 9l3.4 3-3.4 3-1.1-1.2L7.4 12l-2.2-1.8L6.3 9ZM11 13.5h5V15h-5Z";
+const COPY_LABEL = "Copier la commande yt-dlp";
+
+function keepCopyIcon(button) {
+  const apply = () => {
+    const path = button.querySelector("svg path");
+    if (path && path.getAttribute("d") !== COPY_ICON_PATH) path.setAttribute("d", COPY_ICON_PATH);
+  };
+  new MutationObserver(apply).observe(button, { childList: true, subtree: true, attributes: true, attributeFilter: ["d"] });
+  apply();
+}
+
+function addCopyButton(actions) {
+  if (actions.querySelector(`#${COPY_BUTTON_ID}`)) return;
+  const button = unsafeWindow.document.createElement("yt-button-view-model");
+  button.id = COPY_BUTTON_ID;
+  button.scopingClassName = "ytd-menu-renderer";
+  button.className = "style-scope ytd-menu-renderer";
+  button.data = {
+    iconName: "CODE",
+    accessibilityText: COPY_LABEL,
+    tooltip: COPY_LABEL,
+    style: "BUTTON_VIEW_MODEL_STYLE_MONO",
+    type: "BUTTON_VIEW_MODEL_TYPE_TONAL",
+    buttonSize: "BUTTON_VIEW_MODEL_SIZE_DEFAULT",
+    state: "BUTTON_VIEW_MODEL_STATE_ACTIVE",
+    isFullWidth: false,
+  };
+  button.addEventListener("click", copyDownloadCommand);
+  actions.appendChild(button);
+  keepCopyIcon(button);
 }
 
 const LIKE_SELECTOR = "like-button-view-model button, #segmented-like-button button";
@@ -594,6 +712,13 @@ async function onNavigate() {
       console.error("[youtube-helper]", error);
     }
   }
+  try {
+    const actions = await waitForActionsRow(token, (t) => t === navigation);
+    if (actions) addCopyButton(actions);
+  } catch (error) {
+    console.error("[youtube-helper]", error);
+    toast("Copy button failed: actions row not found", { error: true });
+  }
 }
 
 function installNavigationHandler() {
@@ -604,7 +729,7 @@ function installNavigationHandler() {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, createRemovalQueue };
+  module.exports = { isVideoPage, isWatchLaterPage, SPEEDS, stepSpeed, isSpeedMenuLabel, speedForChannel, rememberSpeed, createPlayedCounter, watchedEnough, downloadCommand, createRemovalQueue, originalLanguage, isEnglish };
 } else {
   installShortsStylesheet();
   installNavigationHandler();

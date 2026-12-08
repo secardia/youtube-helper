@@ -1,8 +1,13 @@
 // ==UserScript==
 // @name         YouTube helper
 // @namespace    https://github.com/secardia/youtube-helper
-// @version      0.5.2
-// @description  Hides Shorts everywhere; speed control remembered per channel; auto like after 30 s; removal from Watch Later at 90%; yt-dlp command button.
+// @version      0.6.0
+// @description  Hides Shorts; speed control remembered per channel; auto like after 30 s; Watch Later cleanup at 90% watched; button copying a yt-dlp command.
+// @author       Aurélien Secardin
+// @license      MIT
+// @homepageURL  https://github.com/secardia/youtube-helper
+// @supportURL   https://github.com/secardia/youtube-helper/issues
+// @icon         https://www.youtube.com/favicon.ico
 // @match        https://www.youtube.com/*
 // @run-at       document-start
 // @grant        GM_getValue
